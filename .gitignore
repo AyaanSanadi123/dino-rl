@@ -13,6 +13,7 @@ compile_commands.json
 *.obj
 *.out
 play_human
+play_human.exe
 
 # ==========================================
 # Python Environment & Bytecode
@@ -25,16 +26,14 @@ __pycache__/
 *.egg-info/
 
 # ==========================================
-# Reinforcement Learning (SB3 / TensorBoard)
+# Reinforcement Learning Checkpoints & Logs
 # ==========================================
-# Model checkpoints
+models/
 best_model/
 checkpoints/
 *.zip
 *.pt
 *.pth
-
-# Training & evaluation logs
 dino_tensorboard/
 tensorboard/
 logs/

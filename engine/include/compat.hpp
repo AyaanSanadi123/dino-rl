@@ -1,4 +1,3 @@
-// game/include/compat.hpp
 #pragma once
 
 #ifdef __CUDACC__
