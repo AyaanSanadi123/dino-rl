@@ -11,6 +11,7 @@ from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.monitor import Monitor
 
 from rl.env import DinoEnv, REPO_ROOT
+from rl.policy_io import export_sb3_to_npz
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,6 +36,23 @@ def parse_args() -> argparse.Namespace:
         default=REPO_ROOT / "logs",
         help="Directory to save evaluation logs.",
     )
+    parser.add_argument(
+        "--resume-from",
+        type=Path,
+        default=None,
+        help="Optional path to an existing SB3 PPO .zip checkpoint to resume training from.",
+    )
+    parser.add_argument(
+        "--generation",
+        type=int,
+        default=1,
+        help="Generation number stored in exported .npz policy metadata.",
+    )
+    parser.add_argument(
+        "--no-early-stop",
+        action="store_true",
+        help="Disable StopTrainingOnNoModelImprovement callback.",
+    )
     return parser.parse_args()
 
 
@@ -47,10 +65,14 @@ def main() -> None:
     vec_env = make_vec_env(DinoEnv, n_envs=args.n_envs, seed=args.seed)
     eval_env = Monitor(DinoEnv())
 
-    stop_callback = StopTrainingOnNoModelImprovement(
-        max_no_improvement_evals=40,
-        min_evals=20,
-        verbose=1,
+    stop_callback = (
+        None
+        if args.no_early_stop
+        else StopTrainingOnNoModelImprovement(
+            max_no_improvement_evals=40,
+            min_evals=20,
+            verbose=1,
+        )
     )
 
     # Evaluate every ~5 rollouts across all workers
@@ -66,38 +88,78 @@ def main() -> None:
         callback_after_eval=stop_callback,
     )
 
-    # Separate 2x64 Tanh MLP trunks for Actor (pi) and Critic (vf)
-    policy_kwargs = dict(
-        net_arch=dict(pi=[64, 64], vf=[64, 64]),
+    if args.resume_from is not None:
+        if not args.resume_from.exists():
+            raise FileNotFoundError(f"Resume checkpoint not found at {args.resume_from}")
+        model = PPO.load(str(args.resume_from), env=vec_env, device=args.device)
+        model.learning_rate = args.lr
+        model._setup_lr_schedule()
+        print(
+            f"Resuming Actor-Critic PPO (Gen {args.generation}) from {args.resume_from}: "
+            f"+{args.timesteps:,} timesteps (starting at {model.num_timesteps:,}) | "
+            f"{args.n_envs} parallel C++ envs | lr={args.lr} | device={args.device}"
+        )
+        model.learn(
+            total_timesteps=args.timesteps,
+            callback=eval_callback,
+            reset_num_timesteps=False,
+        )
+    else:
+        # Separate 2x64 Tanh MLP trunks for Actor (pi) and Critic (vf)
+        policy_kwargs = dict(
+            net_arch=dict(pi=[64, 64], vf=[64, 64]),
+        )
+
+        model = PPO(
+            policy="MlpPolicy",
+            env=vec_env,
+            policy_kwargs=policy_kwargs,
+            device=args.device,
+            learning_rate=args.lr,
+            n_steps=args.n_steps,
+            batch_size=args.batch_size,
+            n_epochs=args.n_epochs,
+            gamma=0.99,
+            gae_lambda=0.95,
+            ent_coef=0.01,
+            seed=args.seed,
+            verbose=1,
+        )
+
+        print(
+            f"Starting Actor-Critic PPO training (Gen {args.generation}): "
+            f"{args.timesteps:,} timesteps | {args.n_envs} parallel C++ envs | "
+            f"device={args.device}"
+        )
+        model.learn(total_timesteps=args.timesteps, callback=eval_callback)
+
+    final_zip_path = args.models_dir / "final_model.zip"
+    model.save(str(final_zip_path))
+
+    final_npz_path = args.models_dir / "final_model.npz"
+    export_sb3_to_npz(
+        model,
+        final_npz_path,
+        generation=args.generation,
+        timesteps=int(model.num_timesteps),
     )
 
-    model = PPO(
-        policy="MlpPolicy",
-        env=vec_env,
-        policy_kwargs=policy_kwargs,
-        device=args.device,
-        learning_rate=args.lr,
-        n_steps=args.n_steps,
-        batch_size=args.batch_size,
-        n_epochs=args.n_epochs,
-        gamma=0.99,
-        gae_lambda=0.95,
-        ent_coef=0.01,
-        seed=args.seed,
-        verbose=1,
-    )
+    best_zip_path = args.models_dir / "best_model.zip"
+    best_npz_path: Path | None = None
+    if best_zip_path.exists():
+        best_npz_path = args.models_dir / "best_model.npz"
+        export_sb3_to_npz(
+            best_zip_path,
+            best_npz_path,
+            generation=args.generation,
+        )
 
-    print(
-        f"Starting Actor-Critic PPO training: {args.timesteps:,} timesteps | "
-        f"{args.n_envs} parallel C++ envs | device={args.device}"
-    )
-    model.learn(total_timesteps=args.timesteps, callback=eval_callback)
-
-    final_path = args.models_dir / "final_model.zip"
-    model.save(str(final_path))
-    print(f"\nTraining complete.")
-    print(f"  Best model : {args.models_dir / 'best_model.zip'}")
-    print(f"  Final model: {final_path}")
+    print("\nTraining complete.")
+    print(f"  Best model (.zip) : {best_zip_path}")
+    if best_npz_path is not None:
+        print(f"  Best model (.npz) : {best_npz_path}")
+    print(f"  Final model (.zip): {final_zip_path}")
+    print(f"  Final model (.npz): {final_npz_path}")
 
 
 if __name__ == "__main__":

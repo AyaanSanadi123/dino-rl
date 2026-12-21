@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dino RL — Live Cloud Agent</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Navigation / Status Bar -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+            <rect x="10" y="3" width="9" height="6" rx="1" fill="#34d399" />
+            <rect x="13" y="4.5" width="1.8" height="1.8" fill="#0b1120" />
+            <rect x="8" y="9" width="8" height="7" rx="1" fill="#34d399" />
+            <rect x="5" y="11" width="3" height="4" rx="0.8" fill="#10b981" />
+            <rect x="16" y="11" width="2.5" height="2" rx="0.5" fill="#6ee7b7" />
+            <rect x="9" y="16" width="2.5" height="4.5" rx="0.8" fill="#10b981" />
+            <rect x="13" y="16" width="2.5" height="4.5" rx="0.8" fill="#10b981" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Dino RL <span class="brand-divider">—</span> <span class="brand-sub">Live Cloud Agent</span></h1>
+        </div>
+      </div>
+
+      <div class="top-controls">
+        <div id="connection-pill" class="status-pill status-reconnecting" role="status" aria-live="polite">
+          <span class="status-dot"></span>
+          <span id="connection-label">RECONNECTING...</span>
+        </div>
+
+        <div id="mode-switcher" class="mode-switcher" role="tablist" aria-label="Game Mode">
+          <button
+            id="btn-mode-ai"
+            class="mode-btn active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-mode="ai"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <path d="M8 2a1 1 0 0 1 1 1v1h2.5A2.5 2.5 0 0 1 14 6.5v4A2.5 2.5 0 0 1 11.5 13h-7A2.5 2.5 0 0 1 2 10.5v-4A2.5 2.5 0 0 1 4.5 4H7V3a1 1 0 0 1 1-1Zm-2.5 5.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm5 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z" />
+            </svg>
+            Watch AI
+          </button>
+          <button
+            id="btn-mode-human"
+            class="mode-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-mode="human"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <path d="M4.5 4A3.5 3.5 0 0 0 1 7.5v1.6a2.9 2.9 0 0 0 5.1 1.88l.6-.7h2.6l.6.7A2.9 2.9 0 0 0 15 9.1V7.5A3.5 3.5 0 0 0 11.5 4h-7ZM5 6.25a.75.75 0 0 1 .75.75v.5h.5a.75.75 0 0 1 0 1.5h-.5v.5a.75.75 0 0 1-1.5 0V9h-.5a.75.75 0 0 1 0-1.5h.5V7A.75.75 0 0 1 5 6.25Zm6.25.25a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5Zm1.5 1.5a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5Z" />
+            </svg>
+            Play Human
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Game Canvas Stage -->
+    <main class="stage-section">
+      <div class="canvas-frame">
+        <canvas
+          id="game-canvas"
+          width="800"
+          height="450"
+          aria-label="Dino RL live game canvas"
+        ></canvas>
+      </div>
+    </main>
+
+    <!-- AI MLOps Telemetry Dashboard -->
+    <section id="ai-telemetry-panel" class="telemetry-grid" aria-label="MLOps Telemetry">
+      <!-- Card 1: Model Checkpoint & Retraining -->
+      <article class="card model-card">
+        <div class="card-header">
+          <div class="card-title-row">
+            <span class="card-kicker">MODEL CHECKPOINT</span>
+          </div>
+          <span id="gen-badge" class="badge badge-gen">Gen 0</span>
+        </div>
+
+        <div class="meta-row">
+          <span class="meta-label">Source</span>
+          <span id="model-source" class="meta-value mono truncate" title="Waiting for server telemetry...">—</span>
+        </div>
+
+        <div class="retrain-block">
+          <div class="retrain-header">
+            <span class="meta-label">Retrain Cycle</span>
+            <span id="retrain-counter" class="meta-value mono">0 / 50 runs</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="retrain-bar-wrap">
+            <div id="retrain-bar-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="card-footer">
+          <button id="btn-reload-model" class="btn-secondary" type="button">
+            <svg id="reload-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.61" />
+              <path d="M13.5 2.75v2.75h-2.75" />
+            </svg>
+            <span>Hot-Reload Model</span>
+          </button>
+        </div>
+      </article>
+
+      <!-- Card 2: Actor-Critic Live Brain -->
+      <article class="card brain-card">
+        <div class="card-header">
+          <span class="card-kicker">ACTOR-CRITIC BRAIN</span>
+          <span class="critic-pill" title="Critic state-value estimate V(s)">
+            <span class="critic-label">V(s)</span>
+            <span id="critic-value" class="mono">0.00</span>
+          </span>
+        </div>
+
+        <div class="policy-bars">
+          <div class="prob-row" id="prob-row-0">
+            <div class="prob-label-wrap">
+              <span class="action-indicator"></span>
+              <span class="prob-name">RUN</span>
+            </div>
+            <div class="prob-track">
+              <div id="prob-bar-0" class="prob-fill prob-run" style="width: 0%"></div>
+            </div>
+            <span id="prob-pct-0" class="prob-pct mono">0%</span>
+          </div>
+
+          <div class="prob-row" id="prob-row-1">
+            <div class="prob-label-wrap">
+              <span class="action-indicator"></span>
+              <span class="prob-name">JUMP</span>
+            </div>
+            <div class="prob-track">
+              <div id="prob-bar-1" class="prob-fill prob-jump" style="width: 0%"></div>
+            </div>
+            <span id="prob-pct-1" class="prob-pct mono">0%</span>
+          </div>
+
+          <div class="prob-row" id="prob-row-2">
+            <div class="prob-label-wrap">
+              <span class="action-indicator"></span>
+              <span class="prob-name">DUCK</span>
+            </div>
+            <div class="prob-track">
+              <div id="prob-bar-2" class="prob-fill prob-duck" style="width: 0%"></div>
+            </div>
+            <span id="prob-pct-2" class="prob-pct mono">0%</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card 3: Run Telemetry & Sparkline -->
+      <article class="card stats-card">
+        <div class="card-header">
+          <span class="card-kicker">RUN TELEMETRY</span>
+          <div class="service-pills">
+            <span id="viewers-pill" class="mini-pill" title="Connected viewers">—</span>
+            <span id="uptime-pill" class="mini-pill" title="Service uptime">—</span>
+          </div>
+        </div>
+
+        <div class="kpi-strip">
+          <div class="kpi-item">
+            <span class="kpi-label">Runs</span>
+            <span id="stat-runs" class="kpi-value mono">0</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-label">High Score</span>
+            <span id="stat-high-score" class="kpi-value mono accent-gold">0</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-label">Mean Recent</span>
+            <span id="stat-mean-score" class="kpi-value mono accent-cyan">—</span>
+          </div>
+        </div>
+
+        <div class="sparkline-wrap">
+          <div class="sparkline-header">
+            <span class="sparkline-title">Recent Episode Scores</span>
+            <span id="sparkline-range" class="sparkline-range mono"></span>
+          </div>
+          <canvas
+            id="sparkline-canvas"
+            width="280"
+            height="64"
+            aria-label="Recent episode scores sparkline"
+          ></canvas>
+        </div>
+      </article>
+    </section>
+
+    <!-- Compact Human Controls Hint Panel -->
+    <section id="human-controls-panel" class="human-panel hidden" aria-label="Human Controls">
+      <div class="card human-card">
+        <div class="human-keys">
+          <div class="control-hint">
+            <span class="kbd-group">
+              <kbd>SPACE</kbd><kbd>↑</kbd><kbd>W</kbd>
+            </span>
+            <span class="hint-desc">Jump</span>
+          </div>
+          <div class="control-hint">
+            <span class="kbd-group">
+              <kbd>↓</kbd><kbd>S</kbd>
+            </span>
+            <span class="hint-desc">Duck / Fast-Drop</span>
+          </div>
+          <div class="control-hint">
+            <span class="kbd-group">
+              <kbd>SPACE</kbd><span class="or-sep">or</span><kbd>CLICK</kbd>
+            </span>
+            <span class="hint-desc">Restart on Crash</span>
+          </div>
+        </div>
+
+        <div class="human-session-stats">
+          <div class="human-stat">
+            <span class="kpi-label">Best</span>
+            <span id="human-high-score" class="kpi-value mono accent-gold">0</span>
+          </div>
+          <div class="human-stat">
+            <span class="kpi-label">Runs</span>
+            <span id="human-runs" class="kpi-value mono">0</span>
+          </div>
+          <button id="btn-human-restart" class="btn-secondary btn-compact" type="button">
+            Restart Run
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/static/renderer.js"></script>
+</body>
+</html>
