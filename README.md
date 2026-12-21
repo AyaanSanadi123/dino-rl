@@ -2,6 +2,8 @@
 
 A clean, high-speed Chrome Dino Reinforcement Learning environment powered by **one header-only C++17 game engine and canonical `DinoState`** that drives both 60 FPS Raylib gameplay and a vectorized **Actor-Critic PPO** agent.
 
+![Dino RL 3-Biome Visual Showcase](docs/visual_showcase.png)
+
 ---
 
 ## Architecture
