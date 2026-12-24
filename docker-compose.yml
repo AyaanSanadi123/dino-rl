@@ -1,0 +1,18 @@
+services:
+  dino-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dino-rl:local
+    container_name: dino-rl-web
+    ports:
+      - "8000:8000"
+    environment:
+      DINO_MODE: both
+      DINO_MODEL_PATH: /app/models/best_model.npz
+      DINO_RETRAIN_EVERY: 50
+      DINO_FPS: 60
+    volumes:
+      # Model weights live outside the container so hot-reload works without rebuilding
+      - ./models:/app/models
+    restart: unless-stopped
