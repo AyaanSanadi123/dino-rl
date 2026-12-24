@@ -14,7 +14,7 @@ services:
 
   # Auto-pulls new ghcr.io images every 5 minutes after CI/CD pushes a new build
   watchtower:
-    image: containrrr/watchtower:latest
+    image: nickfedor/watchtower:latest
     container_name: dino-rl-watchtower
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

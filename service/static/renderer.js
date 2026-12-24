@@ -872,9 +872,23 @@
     ctx.save();
     ctx.textBaseline = "top";
 
-    // Top-left Speed & Mode pill
-    const leftW = 228;
+    // Top-left Speed & Mode pill (dynamically widens so long run counts never bleed)
+    ctx.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+    let subText;
+    let subColor;
+    if (activeMode === "ai") {
+      const gen = typeof state.gen === "number" ? state.gen : 0;
+      const runs = typeof state.runs === "number" ? state.runs : 0;
+      subText = `AI AGENT  •  GEN ${gen}  •  RUN #${runs}`;
+      subColor = "rgb(116,236,186)";
+    } else {
+      subText = "HUMAN MODE  •  SPACE / ARROWS";
+      subColor = "rgb(125,211,252)";
+    }
+    const subWidth = ctx.measureText(subText).width;
+    const leftW = Math.max(228, Math.ceil(subWidth) + 28);
     const leftH = 68;
+    const barW = leftW - 24;
     fillRoundRect(ctx, 13, 11, leftW + 2, leftH + 2, 11, "rgba(255,255,255,0.20)");
     fillRoundRect(ctx, 14, 12, leftW, leftH, 10, "rgba(16,22,36,0.78)");
 
@@ -889,19 +903,12 @@
         ? lerpColor([72, 214, 152, 255], [255, 206, 86, 255], speedT * 2.0)
         : lerpColor([255, 206, 86, 255], [255, 94, 88, 255], (speedT - 0.5) * 2.0);
 
-    fillRoundRect(ctx, 26, 40, 202, 8, 4, "rgba(255,255,255,0.14)");
-    fillRoundRect(ctx, 26, 40, 20 + 182 * speedT, 8, 4, rgbaStr(barCol));
+    fillRoundRect(ctx, 26, 40, barW, 8, 4, "rgba(255,255,255,0.14)");
+    fillRoundRect(ctx, 26, 40, 20 + (barW - 20) * speedT, 8, 4, rgbaStr(barCol));
 
     ctx.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    if (activeMode === "ai") {
-      const gen = typeof state.gen === "number" ? state.gen : 0;
-      const runs = typeof state.runs === "number" ? state.runs : 0;
-      ctx.fillStyle = "rgb(116,236,186)";
-      ctx.fillText(`AI AGENT  •  GEN ${gen}  •  RUN #${runs}`, 26, 55);
-    } else {
-      ctx.fillStyle = "rgb(125,211,252)";
-      ctx.fillText("HUMAN MODE  •  SPACE / ARROWS", 26, 55);
-    }
+    ctx.fillStyle = subColor;
+    ctx.fillText(subText, 26, 55);
 
     // Top-right Biome & High-Score / Score pill
     const rightW = 248;
