@@ -25,6 +25,7 @@ VALID_MODES = ("both", "ai", "human")
 
 class ReloadRequest(BaseModel):
     model_path: str | None = None
+    pull_remote: bool | None = None
 
 
 def create_app(
@@ -32,6 +33,8 @@ def create_app(
     model_path: Path | str | None = None,
     retrain_every: int = 50,
     fps: int = 60,
+    hf_repo: str | None = None,
+    hf_base_url: str = "https://huggingface.co",
 ) -> FastAPI:
     """Create the unified FastAPI application for AI and/or Human Dino play."""
     normalized_mode = mode.strip().lower()
@@ -45,7 +48,11 @@ def create_app(
     effective_model_path = (
         Path(model_path) if model_path is not None else DEFAULT_MODEL_PATH
     )
-    policy_manager = PolicyManager(model_path=effective_model_path)
+    policy_manager = PolicyManager(
+        model_path=effective_model_path,
+        hf_repo=hf_repo,
+        hf_base_url=hf_base_url,
+    )
 
     ai_runner: AIRunner | None = (
         AIRunner(
@@ -146,11 +153,12 @@ def create_app(
         payload: ReloadRequest | None = Body(default=None),
     ) -> dict[str, Any]:
         requested_path = payload.model_path if payload is not None else None
+        pull_remote = payload.pull_remote if payload is not None else None
         try:
-            policy_manager.reload(requested_path)
+            policy_manager.reload(requested_path, pull_remote=pull_remote)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=400, detail=f"Failed to reload model: {exc}"
             ) from exc
@@ -260,11 +268,13 @@ def create_app_from_env() -> FastAPI:
     model_path = Path(model_env) if model_env else DEFAULT_MODEL_PATH
     retrain_every = int(os.environ.get("DINO_RETRAIN_EVERY", "50"))
     fps = int(os.environ.get("DINO_FPS", "60"))
+    hf_repo = os.environ.get("DINO_HF_REPO") or None
     return create_app(
         mode=mode,
         model_path=model_path,
         retrain_every=retrain_every,
         fps=fps,
+        hf_repo=hf_repo,
     )
 
 
@@ -308,6 +318,11 @@ def main() -> None:
         default=int(os.environ.get("DINO_FPS", "60")),
         help="Simulation and broadcast FPS (default: 60)",
     )
+    parser.add_argument(
+        "--hf-repo",
+        default=os.environ.get("DINO_HF_REPO", ""),
+        help="Optional Hugging Face Model repo ID for remote champion sync (e.g. user/dino-rl-ppo)",
+    )
     args = parser.parse_args()
 
     import uvicorn
@@ -317,6 +332,7 @@ def main() -> None:
         model_path=Path(args.model) if args.model else None,
         retrain_every=args.retrain_every,
         fps=args.fps,
+        hf_repo=args.hf_repo or None,
     )
     uvicorn.run(application, host=args.host, port=args.port)
 

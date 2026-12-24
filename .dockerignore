@@ -14,7 +14,12 @@ build/
 *.dll
 *.pyd
 
-# Exclude local checkpoints, logs, docs, and desktop-only files
+# Exclude local checkpoints, logs, secrets, docs, and desktop-only files
+.env
+.env.*
+mlruns/
+mlartifacts/
+mlflow.db
 models/
 logs/
 docs/

@@ -15,14 +15,15 @@ if str(REPO_ROOT) not in sys.path:
 
 
 def test_serving_imports_without_torch_or_gymnasium():
-    """Ensure serving layer stays lightweight with zero torch or gymnasium imports."""
+    """Ensure serving layer stays lightweight with zero torch, gymnasium, hf_hub, or mlflow imports."""
     code = (
-        "import sys; "
-        "import rl.policy_io; "
-        "import service.app; "
-        "assert 'torch' not in sys.modules, 'torch was unexpectedly imported'; "
-        "assert 'gymnasium' not in sys.modules, 'gymnasium was unexpectedly imported'; "
-        "print('LIGHTWEIGHT_OK')"
+        "import sys\n"
+        "import rl.policy_io\n"
+        "import rl.registry\n"
+        "import service.app\n"
+        "for bad in ('torch', 'gymnasium', 'huggingface_hub', 'mlflow'):\n"
+        "    assert bad not in sys.modules, f'{bad} was unexpectedly imported'\n"
+        "print('LIGHTWEIGHT_OK')\n"
     )
     res = subprocess.run(
         [sys.executable, "-c", code],
@@ -231,3 +232,82 @@ def test_mode_enforcement(tmp_path: Path):
             with client.websocket_connect("/ws/ai") as ws:
                 ws.receive_json()
         assert exc.value.code == 1008
+
+
+def test_remote_hf_sync_and_hot_reload(tmp_path: Path):
+    """Verify stdlib fetch_remote_npz, 404 Gen-0 fallback, remote hot-reload, and Model Card."""
+    from unittest.mock import patch
+    from urllib.error import HTTPError
+
+    from rl.policy_io import NumpyActorCritic
+    from rl.registry import build_model_card, fetch_remote_npz
+    from service.app import create_app
+
+    # Simulated public HF Hub store: url -> raw bytes (no local TCP port needed)
+    remote_files: dict[str, bytes] = {}
+    expected_url = "https://huggingface.co/testuser/dino-rl-ppo/resolve/main/champion.npz"
+
+    class _FakeResp:
+        def __init__(self, data: bytes) -> None:
+            self.status = 200
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def _fake_urlopen(req, timeout=10.0):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url not in remote_files:
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        return _FakeResp(remote_files[url])
+
+    local_npz = tmp_path / "models" / "best_model.npz"
+
+    with patch("rl.registry.urlopen", side_effect=_fake_urlopen):
+        # 1. Empty remote repo (404) returns None cleanly and app boots on Gen 0
+        assert fetch_remote_npz("testuser/dino-rl-ppo", local_npz) is None
+
+        app = create_app(
+            mode="both",
+            model_path=local_npz,
+            hf_repo="testuser/dino-rl-ppo",
+        )
+        with TestClient(app) as client:
+            assert client.get("/health").json()["generation"] == 0
+
+            # 2. Publish Gen 4 to mocked HF repo, then trigger remote hot-reload
+            staged_npz = tmp_path / "staged_gen4.npz"
+            NumpyActorCritic.random_init(seed=44, generation=4).save(staged_npz)
+            remote_files[expected_url] = staged_npz.read_bytes()
+
+            resp = client.post("/api/reload", json={"pull_remote": True})
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["reloaded"] is True
+            assert body["generation"] == 4
+            assert body["model_source"] == "hf:testuser/dino-rl-ppo"
+            assert local_npz.is_file()
+
+    # 3. Verify Hugging Face Model Card generation
+    card = build_model_card(
+        "AyaanSanadi1234/dino-rl-ppo",
+        [
+            {
+                "generation": 1,
+                "mean_score": 1250.5,
+                "std_score": 140.2,
+                "timesteps": 200000,
+                "hyperparams": {"lr": 3e-4, "ent_coef": 0.01, "seed": 42},
+                "promoted_at": "2026-12-24T00:00:00+00:00",
+            }
+        ],
+    )
+    assert "license: mit" in card
+    assert "Gen 1" in card
+    assert "1250.5" in card

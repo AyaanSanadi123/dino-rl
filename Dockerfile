@@ -30,6 +30,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DINO_MODE=both \
     DINO_MODEL_PATH=/app/models/best_model.npz \
+    DINO_HF_REPO="" \
     DINO_RETRAIN_EVERY=50 \
     DINO_FPS=60
 
@@ -43,7 +44,7 @@ RUN pip install --no-cache-dir -r rl/requirements-serve.txt
 COPY --from=builder /src/build/dino_cpp*.so ./
 
 # Copy minimal runtime application code and sprites
-COPY rl/__init__.py rl/policy_io.py ./rl/
+COPY rl/__init__.py rl/policy_io.py rl/registry.py ./rl/
 COPY service/ ./service/
 COPY assets/ ./assets/
 

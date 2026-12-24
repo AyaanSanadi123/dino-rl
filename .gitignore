@@ -41,6 +41,16 @@ logs/
 events.out.tfevents*
 
 # ==========================================
+# MLOps Secrets & Local Tracking Stores
+# ==========================================
+.env
+.env.*
+!.env.example
+mlruns/
+mlartifacts/
+mlflow.db
+
+# ==========================================
 # IDEs & OS Files (WSL / Windows / Linux)
 # ==========================================
 .vscode/
