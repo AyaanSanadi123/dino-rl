@@ -187,6 +187,9 @@
     retrainCounter: document.getElementById("retrain-counter"),
     retrainBarWrap: document.getElementById("retrain-bar-wrap"),
     retrainBarFill: document.getElementById("retrain-bar-fill"),
+    cooldownTimer: document.getElementById("cooldown-timer"),
+    cooldownBarWrap: document.getElementById("cooldown-bar-wrap"),
+    cooldownBarFill: document.getElementById("cooldown-bar-fill"),
     btnReloadModel: document.getElementById("btn-reload-model"),
     reloadIcon: document.getElementById("reload-icon"),
 
@@ -1011,7 +1014,11 @@
       if (dom.statHighScore) dom.statHighScore.textContent = highScore.toLocaleString();
 
       const pct = Math.max(0, Math.min(100, (runsSince / retrainEvery) * 100));
-      if (dom.retrainCounter) dom.retrainCounter.textContent = `${runsSince} / ${retrainEvery} runs`;
+      const runLabel =
+        runsSince >= retrainEvery
+          ? `${retrainEvery}/${retrainEvery} ✓ (${runsSince})`
+          : `${runsSince} / ${retrainEvery} runs`;
+      if (dom.retrainCounter) dom.retrainCounter.textContent = runLabel;
       if (dom.retrainBarFill) dom.retrainBarFill.style.width = `${pct.toFixed(1)}%`;
       if (dom.retrainBarWrap) dom.retrainBarWrap.setAttribute("aria-valuenow", String(Math.round(pct)));
 
@@ -1137,12 +1144,37 @@
           ? data.retrain_every
           : config.retrain_every;
       const pct = Math.max(0, Math.min(100, (data.runs_since_retrain / retrainEvery) * 100));
+      const runLabel =
+        data.runs_since_retrain >= retrainEvery
+          ? `${retrainEvery}/${retrainEvery} ✓ (${data.runs_since_retrain})`
+          : `${data.runs_since_retrain} / ${retrainEvery} runs`;
       if (dom.retrainCounter) {
-        dom.retrainCounter.textContent = `${data.runs_since_retrain} / ${retrainEvery} runs`;
+        dom.retrainCounter.textContent = runLabel;
       }
       if (dom.retrainBarFill) dom.retrainBarFill.style.width = `${pct.toFixed(1)}%`;
       if (dom.retrainBarWrap) {
         dom.retrainBarWrap.setAttribute("aria-valuenow", String(Math.round(pct)));
+      }
+    }
+
+    if (typeof data.cooldown_sec === "number" && typeof data.next_retrain_in_sec === "number") {
+      const cd = Math.max(1, data.cooldown_sec);
+      const rem = Math.max(0, data.next_retrain_in_sec);
+      const cdPct = data.retrain_in_progress
+        ? 100
+        : Math.max(0, Math.min(100, ((cd - rem) / cd) * 100));
+      let cdLabel;
+      if (data.retrain_in_progress) {
+        cdLabel = "Training in cloud...";
+      } else if (rem <= 0) {
+        cdLabel = data.webhook_enabled ? "Triggering soon..." : "Ready (local)";
+      } else {
+        cdLabel = `in ${formatUptime(rem)}`;
+      }
+      if (dom.cooldownTimer) dom.cooldownTimer.textContent = cdLabel;
+      if (dom.cooldownBarFill) dom.cooldownBarFill.style.width = `${cdPct.toFixed(1)}%`;
+      if (dom.cooldownBarWrap) {
+        dom.cooldownBarWrap.setAttribute("aria-valuenow", String(Math.round(cdPct)));
       }
     }
 

@@ -94,11 +94,21 @@
 
         <div class="retrain-block">
           <div class="retrain-header">
-            <span class="meta-label">Retrain Cycle</span>
+            <span class="meta-label">Run Gate</span>
             <span id="retrain-counter" class="meta-value mono">0 / 50 runs</span>
           </div>
           <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="retrain-bar-wrap">
             <div id="retrain-bar-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="retrain-block">
+          <div class="retrain-header">
+            <span class="meta-label">Next Retrain</span>
+            <span id="cooldown-timer" class="meta-value mono">—</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cooldown-bar-wrap">
+            <div id="cooldown-bar-fill" class="progress-fill" style="width: 0%"></div>
           </div>
         </div>
 
