@@ -311,3 +311,149 @@ def test_remote_hf_sync_and_hot_reload(tmp_path: Path):
     assert "license: mit" in card
     assert "Gen 1" in card
     assert "1250.5" in card
+
+
+def test_retrain_scheduler_backoff_and_webhook():
+    """Verify exponential backoff curve, anti-spam lock, safety valve, and webhook dispatch."""
+    from service.scheduler import RetrainScheduler, compute_cooldown_seconds
+
+    # 1. Exact exponential backoff: min(15 * 2^(gen // 2), 360) minutes
+    assert compute_cooldown_seconds(0, 15, 360) == 15 * 60
+    assert compute_cooldown_seconds(1, 15, 360) == 15 * 60
+    assert compute_cooldown_seconds(2, 15, 360) == 30 * 60
+    assert compute_cooldown_seconds(3, 15, 360) == 30 * 60
+    assert compute_cooldown_seconds(4, 15, 360) == 60 * 60
+    assert compute_cooldown_seconds(6, 15, 360) == 120 * 60
+    assert compute_cooldown_seconds(8, 15, 360) == 240 * 60
+    assert compute_cooldown_seconds(10, 15, 360) == 360 * 60
+    assert compute_cooldown_seconds(20, 15, 360) == 360 * 60
+
+    # 2. Fake clock trigger lifecycle
+    now = [1000.0]
+    dispatches: list[dict] = []
+
+    def fake_dispatch(repo, token, *, event_type, payload, api_base):
+        dispatches.append({"repo": repo, "event_type": event_type, "payload": payload})
+        return 204
+
+    sched = RetrainScheduler(
+        retrain_every=50,
+        base_cooldown_min=15.0,
+        max_cooldown_min=360.0,
+        in_progress_timeout_min=20.0,
+        gh_repo="AyaanSanadi123/dino-rl",
+        gh_token="ghp_test_token",
+        clock=lambda: now[0],
+        dispatch_fn=fake_dispatch,
+    )
+
+    # Not ready: enough runs, but cooldown hasn't elapsed
+    assert sched.maybe_trigger(0, 60, background=False) is False
+    assert len(dispatches) == 0
+
+    # Advance 15 min -> triggers!
+    now[0] += 15 * 60
+    assert sched.maybe_trigger(0, 50, background=False) is True
+    assert len(dispatches) == 1
+    assert dispatches[0]["event_type"] == "retrain-dino"
+    assert dispatches[0]["payload"]["reason"] == "runs_and_cooldown"
+
+    # Anti-spam lock prevents double firing while in progress
+    assert sched.maybe_trigger(0, 55, background=False) is False
+    assert len(dispatches) == 1
+
+    # Reload to Gen 2 unlocks scheduler and sets next cooldown to 30 min
+    sched.on_model_reloaded(2)
+    status = sched.get_status(2, 0)
+    assert status["retrain_in_progress"] is False
+    assert status["cooldown_sec"] == 30 * 60
+
+    # Timer-only safety valve at 2 * cooldown (60 min) even with 0 crashes
+    now[0] += 60 * 60
+    assert sched.maybe_trigger(2, 0, background=False) is True
+    assert len(dispatches) == 2
+    assert dispatches[1]["payload"]["reason"] == "max_wait_override"
+
+
+def test_reload_secret_auth(tmp_path: Path):
+    """Verify X-Reload-Secret protects POST /api/reload when configured."""
+    from rl.policy_io import NumpyActorCritic
+    from service.app import create_app
+
+    gen2_path = tmp_path / "gen2.npz"
+    NumpyActorCritic.random_init(seed=11, generation=2).save(gen2_path)
+
+    app = create_app(
+        mode="both",
+        model_path=tmp_path / "missing.npz",
+        reload_secret="super-secret-token",
+    )
+    with TestClient(app) as client:
+        # Missing header -> 401
+        r1 = client.post("/api/reload", json={"model_path": str(gen2_path)})
+        assert r1.status_code == 401
+
+        # Wrong header -> 401
+        r2 = client.post(
+            "/api/reload",
+            json={"model_path": str(gen2_path)},
+            headers={"X-Reload-Secret": "wrong"},
+        )
+        assert r2.status_code == 401
+
+        # Valid header -> 200
+        r3 = client.post(
+            "/api/reload",
+            json={"model_path": str(gen2_path)},
+            headers={"X-Reload-Secret": "super-secret-token"},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["generation"] == 2
+
+
+def test_grid_search_winner_selector(tmp_path: Path):
+    """Verify 2x2 Grid Search ranking, Champion-vs-Challenger gate, and Markdown summary."""
+    from rl.select_winner import (
+        load_candidates_from_dir,
+        render_summary_markdown,
+        select_best_candidate,
+    )
+
+    specs = [
+        ("fast-explore", 0.0003, 0.015, 201, 1450.0),
+        ("fast-sharp", 0.0003, 0.005, 202, 1120.0),
+        ("steady-explore", 0.0001, 0.015, 203, 1890.0),
+        ("steady-polish", 0.0001, 0.005, 204, 1620.0),
+    ]
+    for name, lr, ent, seed, score in specs:
+        cdir = tmp_path / f"candidate-{name}"
+        cdir.mkdir()
+        (cdir / "best_model.zip").write_bytes(b"zip")
+        (cdir / "best_model.npz").write_bytes(b"npz")
+        (cdir / "eval.json").write_text(
+            json.dumps({"mean_score": score, "std_score": 50.0, "max_score": int(score + 100), "mean_ticks": 1200.0, "mean_return": 25.0}),
+            encoding="utf-8",
+        )
+        (cdir / "candidate.json").write_text(
+            json.dumps({"name": name, "lr": lr, "ent_coef": ent, "seed": seed, "timesteps": 300000}),
+            encoding="utf-8",
+        )
+
+    candidates = load_candidates_from_dir(tmp_path)
+    assert len(candidates) == 4
+
+    # Challenger (1890) beats Champion (1500) -> PROMOTED
+    win_dec = select_best_candidate(
+        candidates, champion_score=1500.0, champion_gen=1, next_gen=2, min_improvement=0.05
+    )
+    assert win_dec["promoted"] is True
+    assert win_dec["winner"]["name"] == "steady-explore"
+    md = render_summary_markdown(win_dec)
+    assert "PROMOTED" in md and "steady-explore" in md
+
+    # Challenger (1890) fails to beat strong Champion (2500) -> REJECTED
+    lose_dec = select_best_candidate(
+        candidates, champion_score=2500.0, champion_gen=3, next_gen=4, min_improvement=0.0
+    )
+    assert lose_dec["promoted"] is False
+    assert "REJECTED" in render_summary_markdown(lose_dec)

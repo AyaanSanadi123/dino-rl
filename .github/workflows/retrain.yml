@@ -1,0 +1,330 @@
+name: Retrain (Mini Grid Search)
+
+on:
+  workflow_dispatch:
+    inputs:
+      timesteps:
+        description: "Training timesteps per Grid Search candidate"
+        required: false
+        default: "300000"
+        type: string
+      min_improvement:
+        description: "Minimum relative score improvement over Champion (e.g. 0.0 or 0.05)"
+        required: false
+        default: "0.0"
+        type: string
+  repository_dispatch:
+    types: [retrain-dino]
+
+concurrency:
+  group: retrain-dino
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Champion Baseline
+    runs-on: ubuntu-latest
+    outputs:
+      champion_gen: ${{ steps.prep.outputs.champion_gen }}
+      next_gen: ${{ steps.prep.outputs.next_gen }}
+      champion_score: ${{ steps.prep.outputs.champion_score }}
+      has_champion: ${{ steps.prep.outputs.has_champion }}
+      timesteps: ${{ steps.prep.outputs.timesteps }}
+      min_improvement: ${{ steps.prep.outputs.min_improvement }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: rl/requirements*.txt
+
+      - name: Install lightweight dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy gymnasium pybind11 huggingface_hub
+
+      - name: Build headless C++ extension (dino_cpp)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDINO_BUILD_HUMAN=OFF \
+            -DDINO_BUILD_PYTHON=ON \
+            -DPython_EXECUTABLE="$(which python)"
+          cmake --build build --target dino_cpp -j
+
+      - name: Download & benchmark current Champion
+        id: prep
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
+          INPUT_TIMESTEPS: ${{ github.event.inputs.timesteps || '300000' }}
+          INPUT_MIN_IMPROVEMENT: ${{ github.event.inputs.min_improvement || '0.0' }}
+        run: |
+          mkdir -p champion_dir
+          python -m rl.registry download-champion --repo "$HF_REPO_ID" --dest champion_dir > champion_info.json
+          cat champion_info.json
+
+          python - <<'EOF'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          info = json.loads(Path("champion_info.json").read_text(encoding="utf-8"))
+          has_champ = bool(info.get("exists") and info.get("zip_path") and info.get("npz_path"))
+          champ_gen = int(info.get("generation", 0)) if has_champ else 0
+          next_gen = champ_gen + 1
+          champ_score = 0.0
+
+          if has_champ:
+              eval_out = Path("champion_eval.json")
+              subprocess.run(
+                  [
+                      sys.executable, "-m", "rl.evaluate",
+                      "--model", info["npz_path"],
+                      "--episodes", "10",
+                      "--seed", "1000",
+                      "--max-ticks", "18000",
+                      "--json-out", str(eval_out),
+                  ],
+                  check=True,
+              )
+              eval_data = json.loads(eval_out.read_text(encoding="utf-8"))
+              champ_score = float(eval_data["mean_score"])
+
+          gh_out = Path(os.environ["GITHUB_OUTPUT"])
+          with gh_out.open("a", encoding="utf-8") as handle:
+              handle.write(f"champion_gen={champ_gen}\n")
+              handle.write(f"next_gen={next_gen}\n")
+              handle.write(f"champion_score={champ_score:.2f}\n")
+              handle.write(f"has_champion={'true' if has_champ else 'false'}\n")
+              handle.write(f"timesteps={os.environ['INPUT_TIMESTEPS']}\n")
+              handle.write(f"min_improvement={os.environ['INPUT_MIN_IMPROVEMENT']}\n")
+          EOF
+
+      - name: Upload Champion baseline checkpoint for matrix jobs
+        if: steps.prep.outputs.has_champion == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: champion-baseline
+          path: champion_dir/champion.zip
+          retention-days: 1
+
+  grid-search:
+    name: Train (${{ matrix.name }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: fast-explore
+            idx: 1
+            lr: "0.0003"
+            ent_coef: "0.015"
+          - name: fast-sharp
+            idx: 2
+            lr: "0.0003"
+            ent_coef: "0.005"
+          - name: steady-explore
+            idx: 3
+            lr: "0.0001"
+            ent_coef: "0.015"
+          - name: steady-polish
+            idx: 4
+            lr: "0.0001"
+            ent_coef: "0.005"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: rl/requirements*.txt
+
+      - name: Install training dependencies (CPU-only PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r rl/requirements-train.txt
+
+      - name: Build headless C++ extension (dino_cpp)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDINO_BUILD_HUMAN=OFF \
+            -DDINO_BUILD_PYTHON=ON \
+            -DPython_EXECUTABLE="$(which python)"
+          cmake --build build --target dino_cpp -j
+
+      - name: Download Champion baseline checkpoint
+        if: needs.prepare.outputs.has_champion == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: champion-baseline
+          path: champion_baseline
+
+      - name: Train & evaluate candidate (${{ matrix.name }})
+        env:
+          CAND_NAME: ${{ matrix.name }}
+          CAND_IDX: ${{ matrix.idx }}
+          CAND_LR: ${{ matrix.lr }}
+          CAND_ENT_COEF: ${{ matrix.ent_coef }}
+          NEXT_GEN: ${{ needs.prepare.outputs.next_gen }}
+          HAS_CHAMPION: ${{ needs.prepare.outputs.has_champion }}
+          TIMESTEPS: ${{ needs.prepare.outputs.timesteps }}
+        run: |
+          SEED=$(( NEXT_GEN * 100 + CAND_IDX ))
+          OUT_DIR="candidate_out"
+          mkdir -p "$OUT_DIR"
+
+          RESUME_ARGS=""
+          if [ "$HAS_CHAMPION" = "true" ] && [ -f "champion_baseline/champion.zip" ]; then
+            RESUME_ARGS="--resume-from champion_baseline/champion.zip"
+          fi
+
+          python -m rl.train \
+            $RESUME_ARGS \
+            --timesteps "$TIMESTEPS" \
+            --n-envs 8 \
+            --lr "$CAND_LR" \
+            --ent-coef "$CAND_ENT_COEF" \
+            --seed "$SEED" \
+            --generation "$NEXT_GEN" \
+            --no-early-stop \
+            --models-dir "$OUT_DIR" \
+            --logs-dir "$OUT_DIR/logs"
+
+          EVAL_MODEL="$OUT_DIR/best_model.npz"
+          ZIP_FILE="best_model.zip"
+          NPZ_FILE="best_model.npz"
+          if [ ! -f "$EVAL_MODEL" ]; then
+            EVAL_MODEL="$OUT_DIR/final_model.npz"
+            ZIP_FILE="final_model.zip"
+            NPZ_FILE="final_model.npz"
+          fi
+
+          python -m rl.evaluate \
+            --model "$EVAL_MODEL" \
+            --episodes 10 \
+            --seed 1000 \
+            --max-ticks 18000 \
+            --json-out "$OUT_DIR/eval.json"
+
+          python - <<EOF
+          import json
+          from pathlib import Path
+
+          meta = {
+              "name": "${CAND_NAME}",
+              "lr": float("${CAND_LR}"),
+              "ent_coef": float("${CAND_ENT_COEF}"),
+              "seed": int("${SEED}"),
+              "timesteps": int("${TIMESTEPS}"),
+              "zip_file": "${ZIP_FILE}",
+              "npz_file": "${NPZ_FILE}",
+              "eval_file": "eval.json",
+          }
+          Path("${OUT_DIR}/candidate.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Upload candidate bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: candidate-${{ matrix.name }}
+          path: |
+            candidate_out/candidate.json
+            candidate_out/eval.json
+            candidate_out/*.zip
+            candidate_out/*.npz
+          retention-days: 1
+
+  promote:
+    name: Select Winner & Promote Champion
+    needs: [prepare, grid-search]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download all Grid Search candidates
+        uses: actions/download-artifact@v7
+        with:
+          pattern: candidate-*
+          path: candidates
+          merge-multiple: false
+
+      - name: Rank candidates & run Champion-vs-Challenger Gate
+        id: select
+        run: |
+          python -m rl.select_winner \
+            --candidates-dir candidates \
+            --champion-gen "${{ needs.prepare.outputs.champion_gen }}" \
+            --champion-score "${{ needs.prepare.outputs.champion_score }}" \
+            --next-gen "${{ needs.prepare.outputs.next_gen }}" \
+            --min-improvement "${{ needs.prepare.outputs.min_improvement }}" \
+            --out-json decision.json \
+            --summary-md "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Install Hugging Face Hub client
+        if: steps.select.outputs.promoted == 'true'
+        run: pip install huggingface_hub
+
+      - name: Upload promoted Champion to Hugging Face Hub
+        if: steps.select.outputs.promoted == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO_ID: ${{ secrets.HF_REPO_ID }}
+        run: |
+          python -m rl.registry upload-champion \
+            --repo "$HF_REPO_ID" \
+            --zip "${{ steps.select.outputs.winner_zip }}" \
+            --npz "${{ steps.select.outputs.winner_npz }}" \
+            --generation "${{ needs.prepare.outputs.next_gen }}" \
+            --mean-score "${{ steps.select.outputs.winner_mean_score }}" \
+            --std-score "${{ steps.select.outputs.winner_std_score }}" \
+            --timesteps "${{ steps.select.outputs.winner_timesteps }}" \
+            --lr "${{ steps.select.outputs.winner_lr }}" \
+            --ent-coef "${{ steps.select.outputs.winner_ent_coef }}" \
+            --seed "${{ steps.select.outputs.winner_seed }}"
+
+      - name: Notify live cloud server to hot-reload
+        if: steps.select.outputs.promoted == 'true'
+        env:
+          LIVE_SERVER_URL: ${{ secrets.LIVE_SERVER_URL }}
+          DINO_RELOAD_SECRET: ${{ secrets.DINO_RELOAD_SECRET }}
+        run: |
+          if [ -z "$LIVE_SERVER_URL" ]; then
+            echo "LIVE_SERVER_URL secret not set yet; skipping remote hot-reload."
+            exit 0
+          fi
+          URL="${LIVE_SERVER_URL%/}/api/reload"
+          if [ -n "$DINO_RELOAD_SECRET" ]; then
+            curl -sf -X POST "$URL" \
+              -H "Content-Type: application/json" \
+              -H "X-Reload-Secret: $DINO_RELOAD_SECRET" \
+              -d '{"pull_remote": true}'
+          else
+            curl -sf -X POST "$URL" \
+              -H "Content-Type: application/json" \
+              -d '{"pull_remote": true}'
+          fi
+          echo ""
+          echo "Live server hot-reloaded successfully!"

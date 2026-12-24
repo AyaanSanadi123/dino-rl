@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from service.policy import PolicyManager
+from service.scheduler import RetrainScheduler
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _DINO_CPP_MODULE: Any | None = None
@@ -67,6 +68,7 @@ class AIRunner:
         target_fps: int = 60,
         deterministic: bool = True,
         crash_pause_frames: int = 54,
+        scheduler: RetrainScheduler | None = None,
     ) -> None:
         self.dino_cpp = load_dino_cpp()
         self.policy_manager = policy_manager
@@ -74,6 +76,8 @@ class AIRunner:
         self.target_fps = max(1, int(target_fps))
         self.deterministic = bool(deterministic)
         self.crash_pause_frames = max(1, int(crash_pause_frames))
+        self.scheduler = scheduler or RetrainScheduler(retrain_every=self.retrain_every)
+        self._ticks_since_sched_check = 0
 
         self._rng = random.Random()
         self.state = self.dino_cpp.DinoState()
@@ -143,8 +147,9 @@ class AIRunner:
         self._subscribers.discard(queue)
 
     def on_model_reloaded(self) -> None:
-        """Reset retrain counter and transition smoothly to the reloaded policy generation."""
+        """Reset retrain counter, unlock scheduler, and transition to the new generation."""
         self.runs_since_retrain = 0
+        self.scheduler.on_model_reloaded(int(self.policy_manager.generation))
         if self.is_game_over:
             # Skip any remaining crash pause so viewers immediately see the new generation
             self._crash_pause_remaining = 0
@@ -156,8 +161,10 @@ class AIRunner:
             if self.recent_scores
             else 0.0
         )
+        gen = int(self.policy_manager.generation)
+        sched_status = self.scheduler.get_status(gen, int(self.runs_since_retrain))
         return {
-            "generation": int(self.policy_manager.generation),
+            "generation": gen,
             "model_source": str(self.policy_manager.source),
             "total_runs": int(self.total_runs),
             "runs_since_retrain": int(self.runs_since_retrain),
@@ -168,7 +175,7 @@ class AIRunner:
             "recent_scores": list(self.recent_scores),
             "uptime_sec": round(float(time.monotonic() - self.start_time), 2),
             "viewers": len(self._subscribers),
-            "retrain_ready": bool(self.runs_since_retrain >= self.retrain_every),
+            **sched_status,
         }
 
     def _build_frame(self) -> dict[str, Any]:
@@ -223,8 +230,25 @@ class AIRunner:
             self.runs_since_retrain += 1
             self.last_score = current_score
             self.recent_scores.append(current_score)
+            self._check_scheduler()
+
+        self._ticks_since_sched_check += 1
+        if self._ticks_since_sched_check >= self.target_fps:
+            self._ticks_since_sched_check = 0
+            self._check_scheduler()
 
         return self._build_frame()
+
+    def _check_scheduler(self) -> None:
+        self.scheduler.maybe_trigger(
+            int(self.policy_manager.generation),
+            int(self.runs_since_retrain),
+            extra_payload={
+                "total_runs": int(self.total_runs),
+                "high_score": int(self.high_score),
+                "last_score": int(self.last_score),
+            },
+        )
 
     def _broadcast(self, frame: dict[str, Any]) -> None:
         self.latest_frame = frame

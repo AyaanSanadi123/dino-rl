@@ -11,7 +11,12 @@ services:
       DINO_MODE: both
       DINO_MODEL_PATH: /app/models/best_model.npz
       DINO_HF_REPO: ${DINO_HF_REPO:-}
-      DINO_RETRAIN_EVERY: 50
+      DINO_RETRAIN_EVERY: ${DINO_RETRAIN_EVERY:-50}
+      DINO_COOLDOWN_BASE_MIN: ${DINO_COOLDOWN_BASE_MIN:-15}
+      DINO_COOLDOWN_MAX_MIN: ${DINO_COOLDOWN_MAX_MIN:-360}
+      DINO_GH_REPO: ${DINO_GH_REPO:-}
+      DINO_GH_TOKEN: ${DINO_GH_TOKEN:-}
+      DINO_RELOAD_SECRET: ${DINO_RELOAD_SECRET:-}
       DINO_FPS: 60
     volumes:
       # Model weights live outside the container so hot-reload works without rebuilding
